@@ -11,3 +11,4 @@ database = client["it_inventory_db"]
 
 users_collection = database["users"]
 equipment_collection = database["equipment"]
+#await equipment_collection.create_index("serial_number", unique=True)
