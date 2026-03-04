@@ -1,8 +1,14 @@
-from fastapi import APIRouter, HTTPException, Depends,status
-from typing import List
+from fastapi import APIRouter, HTTPException, Depends, status
+from typing import List, Optional
 from bson import ObjectId  
 
-from app.schemas.equipment_schema import EquipmentCreate, EquipmentUpdate, EquipmentResponse
+from app.schemas.equipment_schema import (
+    EquipmentCreate,
+    EquipmentUpdate,
+    EquipmentResponse,
+    EquipmentAssignUpdate,
+    EquipmentStatusUpdate
+)
 from app.utils.roles import require_roles
 from app.database import equipment_collection
 
@@ -11,10 +17,14 @@ router = APIRouter(
     tags=["Equipment"]
 )
 
-#  CREATE
+
+# CREATE EQUIPMENT
+
 @router.post("/", response_model=EquipmentResponse)
-async def create_equipment(equipment: EquipmentCreate, current_user: dict = Depends(require_roles("admin", "manager"))):
-    # Check for duplicate serial_number
+async def create_equipment(
+    equipment: EquipmentCreate,
+    current_user: dict = Depends(require_roles("admin", "manager"))
+):
     existing = await equipment_collection.find_one({"serial_number": equipment.serial_number})
     if existing:
         raise HTTPException(status_code=400, detail="Equipment with this serial number already exists")
@@ -25,23 +35,56 @@ async def create_equipment(equipment: EquipmentCreate, current_user: dict = Depe
     return equipment_data
 
 
-# ✅ LIST ALL
+# LIST ALL EQUIPMENT
+
 @router.get("/", response_model=List[EquipmentResponse])
-async def list_equipment():
+async def list_equipment(
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 10
+):
+    query = {}
+    if category:
+        query["category"] = category
+    if status:
+        query["status"] = status
+
     equipments = []
-    async for item in equipment_collection.find():
+    async for item in equipment_collection.find(query).skip(skip).limit(limit):
         item["id"] = str(item["_id"])
         equipments.append(item)
+
     return equipments
 
 
-# ✅ GET BY ID
+# EQUIPMENT STATS
+
+@router.get("/stats")
+async def equipment_stats(
+    current_user: dict = Depends(require_roles("admin", "manager"))
+):
+    total = await equipment_collection.count_documents({})
+    available = await equipment_collection.count_documents({"status": "available"})
+    maintenance = await equipment_collection.count_documents({"status": "maintenance"})
+    retired = await equipment_collection.count_documents({"status": "retired"})
+    damaged = await equipment_collection.count_documents({"status": "damaged"})
+
+    return {
+        "total": total,
+        "available": available,
+        "maintenance": maintenance,
+        "retired": retired,
+        "damaged": damaged
+    }
+
+
+# GET EQUIPMENT BY ID
+
 @router.get("/{equipment_id}", response_model=EquipmentResponse)
 async def get_equipment(equipment_id: str):
     try:
-        equipment = await equipment_collection.find_one(
-            {"_id": ObjectId(equipment_id)}  # ✅ FIXED
-        )
+        equipment = await equipment_collection.find_one({"_id": ObjectId(equipment_id)})
     except:
         raise HTTPException(status_code=400, detail="Invalid equipment ID")
 
@@ -52,7 +95,8 @@ async def get_equipment(equipment_id: str):
     return equipment
 
 
-# ✅ UPDATE
+# UPDATE EQUIPMENT
+
 @router.patch("/{equipment_id}", response_model=EquipmentResponse)
 async def update_equipment(
     equipment_id: str,
@@ -61,7 +105,7 @@ async def update_equipment(
 ):
     try:
         result = await equipment_collection.update_one(
-            {"_id": ObjectId(equipment_id)},  # ✅ FIXED
+            {"_id": ObjectId(equipment_id)},
             {"$set": update.dict(exclude_none=True)}
         )
     except:
@@ -70,23 +114,20 @@ async def update_equipment(
     if result.modified_count == 0:
         raise HTTPException(status_code=404, detail="Equipment not found or no changes")
 
-    equipment = await equipment_collection.find_one(
-        {"_id": ObjectId(equipment_id)}  # ✅ FIXED
-    )
-
+    equipment = await equipment_collection.find_one({"_id": ObjectId(equipment_id)})
     equipment["id"] = str(equipment["_id"])
     return equipment
 
-# ✅ DELETE (Admin only)
+
+# DELETE EQUIPMENT
+
 @router.delete("/{equipment_id}", status_code=status.HTTP_200_OK)
 async def delete_equipment(
     equipment_id: str,
-    current_user: dict = Depends(require_roles("admin"))  # 🔒 Admin only
+    current_user: dict = Depends(require_roles("admin"))
 ):
     try:
-        result = await equipment_collection.delete_one(
-            {"_id": ObjectId(equipment_id)}
-        )
+        result = await equipment_collection.delete_one({"_id": ObjectId(equipment_id)})
     except:
         raise HTTPException(status_code=400, detail="Invalid equipment ID")
 
@@ -94,3 +135,51 @@ async def delete_equipment(
         raise HTTPException(status_code=404, detail="Equipment not found")
 
     return {"message": "Equipment deleted successfully"}
+
+
+# UPDATE EQUIPMENT STATUS
+
+@router.patch("/{equipment_id}/status", response_model=EquipmentResponse)
+async def update_equipment_status(
+    equipment_id: str,
+    update: EquipmentStatusUpdate,
+    current_user: dict = Depends(require_roles("admin", "manager"))
+):
+    try:
+        result = await equipment_collection.update_one(
+            {"_id": ObjectId(equipment_id)},
+            {"$set": {"status": update.status}}
+        )
+    except:
+        raise HTTPException(status_code=400, detail="Invalid equipment ID")
+
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Equipment not found")
+
+    equipment = await equipment_collection.find_one({"_id": ObjectId(equipment_id)})
+    equipment["id"] = str(equipment["_id"])
+    return equipment
+
+
+# ASSIGN EQUIPMENT TO USER
+
+@router.patch("/{equipment_id}/assign", response_model=EquipmentResponse)
+async def assign_equipment(
+    equipment_id: str,
+    update: EquipmentAssignUpdate,
+    current_user: dict = Depends(require_roles("admin", "manager"))
+):
+    try:
+        result = await equipment_collection.update_one(
+            {"_id": ObjectId(equipment_id)},
+            {"$set": {"assigned_to": update.assigned_to, "status": update.status}}
+        )
+    except:
+        raise HTTPException(status_code=400, detail="Invalid equipment ID")
+
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Equipment not found")
+
+    equipment = await equipment_collection.find_one({"_id": ObjectId(equipment_id)})
+    equipment["id"] = str(equipment["_id"])
+    return equipment

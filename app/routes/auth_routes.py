@@ -1,49 +1,48 @@
-from fastapi import APIRouter, HTTPException
-from app.database import database
-from app.schemas.user_schema import UserCreate, UserLogin
-from app.utils.security import hash_password, verify_password
-from app.utils.jwt_handler import create_access_token
-from bson import ObjectId
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel
+import jwt
+from typing import Dict
+from datetime import datetime, timedelta
 
-router = APIRouter()
+SECRET_KEY = "my_super_secret_key_that_is_at_least_32_chars!"
+ALGORITHM = "HS256"
 
-users_collection = database["users"]
+# In-memory "database"
+USERS_DB: Dict[str, Dict] = {}
 
-@router.post("/register")
-async def register(user: UserCreate):
-    existing_user = await users_collection.find_one({"email": user.email})
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already registered")
+router = APIRouter(
+    prefix="/auth",
+    tags=["Auth"]
+)
 
-    hashed_pwd = hash_password(user.password)
+class UserCreate(BaseModel):
+    name: str
+    email: str
+    password: str
+    role: str
 
-    new_user = {
-        "name": user.name,
-        "email": user.email,
-        "password": hashed_pwd,
-        "role": user.role
-    }
+class UserLogin(BaseModel):
+    email: str
+    password: str
 
-    result = await users_collection.insert_one(new_user)
-
+@router.post("/signup")
+async def signup(user: UserCreate):
+    if user.email in USERS_DB:
+        raise HTTPException(status_code=400, detail="User already exists")
+    USERS_DB[user.email] = user.dict()
     return {"message": "User created successfully"}
 
 @router.post("/login")
 async def login(user: UserLogin):
-    db_user = await users_collection.find_one({"email": user.email})
+    stored_user = USERS_DB.get(user.email)
+    if not stored_user or stored_user["password"] != user.password:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
 
-    if not db_user:
-        raise HTTPException(status_code=400, detail="Invalid credentials")
-
-    if not verify_password(user.password, db_user["password"]):
-        raise HTTPException(status_code=400, detail="Invalid credentials")
-
-    token = create_access_token({
-        "user_id": str(db_user["_id"]),
-        "role": db_user["role"]
-    })
-
-    return {
-        "access_token": token,
-        "token_type": "bearer"
+    payload = {
+        "name": stored_user["name"],
+        "email": stored_user["email"],
+        "role": stored_user["role"],
+        "exp": datetime.utcnow() + timedelta(hours=1)
     }
+    token = jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+    return {"access_token": token, "token_type": "bearer"}
